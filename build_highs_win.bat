@@ -1,5 +1,5 @@
 REM Same configurations as the windows job in .github/workflows/build.yml
-set HIGHS_TAG=v1.16.0
+set HIGHS_TAG=v1.16.1
 
 git clone --depth 1 --branch %HIGHS_TAG% https://github.com/ERGO-Code/HiGHS.git
 

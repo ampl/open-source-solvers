@@ -13,14 +13,14 @@ on:
       highs_tag:
         description: HiGHS tag to build
         type: string
-        default: v1.16.0
+        default: v1.16.1
 
 permissions:
   contents: read
 
 env:
   # inputs are empty on push/pull_request: fall back to the default tag
-  HIGHS_TAG: ${{ inputs.highs_tag || 'v1.16.0' }}
+  HIGHS_TAG: ${{ inputs.highs_tag || 'v1.16.1' }}
 
 jobs:
   linux:

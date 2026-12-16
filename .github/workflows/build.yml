@@ -110,15 +110,6 @@ jobs:
           rm -rf solver-libraries
           ls -l "$dest/lib/$libdir"
 
-      # Optional dependencies of GCG: parallel pricing and JSON decompositions
-      - name: Install OpenMP and Jansson
-        if: ${{ startsWith(matrix.platform, 'osx') }}
-        run: |
-          set -e
-          brew install libomp jansson
-          # libomp is keg-only: CMake does not find it by itself
-          echo "OpenMP_ROOT=$(brew --prefix libomp)" >> "$GITHUB_ENV"
-
       - name: Compile and package
         run: |
           set -e
@@ -145,10 +136,36 @@ jobs:
           path: workspace/*.zip
           if-no-files-found: error
 
+  # SoPlex variant only: there is no CPLEX for Intel macOS
+  osxuniversal:
+    name: osxuniversal spx
+    needs: [build]
+    # the other platforms and variants may have failed: only the two macOS spx
+    # packages are needed (downloading them fails if they are missing)
+    if: ${{ !cancelled() && (inputs.platform || 'all') == 'all' && inputs.variant != 'cpx' }}
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: scip-${{ env.SCIP_TAG }}-osx*64-spx
+          merge-multiple: true
+          path: packages
+      - name: Combine the arm64 and x86_64 packages
+        run: |
+          bash package_macos_universal.sh packages/libscip-osxarm64.zip \
+            packages/libscip-osx64.zip workspace/libscip-osxuniversal.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scip-${{ env.SCIP_TAG }}-osxuniversal-spx
+          path: workspace/*.zip
+          if-no-files-found: error
+
   # One download for the whole run: a folder per build
   package:
     name: Single download
-    needs: [build]
+    needs: [build, osxuniversal]
     if: ${{ !cancelled() }} # also gather what was built if a build failed
     runs-on: ubuntu-latest
     steps:
@@ -157,4 +174,6 @@ jobs:
           name: scip-${{ env.SCIP_TAG }}
           pattern: scip-${{ env.SCIP_TAG }}-*
           separate-directories: true
-          delete-merged: true
+          # keep the separate artifacts after a failure: re-running the failed jobs
+          # combines everything again
+          delete-merged: ${{ !contains(needs.*.result, 'failure') }}

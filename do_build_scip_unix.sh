@@ -34,6 +34,8 @@ IPOPT_VERSION="3.14.20"
 MUMPS_TP_VERSION="3.0.14"   # coin-or-tools/ThirdParty-Mumps
 METIS_TP_VERSION="2.0.1"    # coin-or-tools/ThirdParty-Metis
 LAPACK_VERSION="3.12.1"     # Linux only; macOS uses Accelerate
+OPENMP_VERSION="21.1.8"     # macOS only (LLVM's libomp); Linux uses GCC's libgomp
+JANSSON_VERSION="2.15.1"    # macOS only
 SOPLEX_VERSION="8.1.0"
 SCIP_VERSION="10.1.0"
 GCG_VERSION="4.1.0"
@@ -228,15 +230,48 @@ libname_args() {
                 "-DLIBNAME_TARGET=$2" "-DLIBNAME_OUTPUT=$3")
 }
 
+# Optional dependencies of GCG on macOS, as shared libraries in GCG_DEPS_PREFIX:
+# OpenMP (parallel pricing), which Apple's compiler comes without, and Jansson (JSON
+# decompositions). Built here rather than taken from Homebrew, which has no binaries
+# of libomp for Intel Macs, and so that both architectures get the same versions.
+# Sets the array GCG_DEPS_ARGS to the CMake arguments for GCG.
+build_gcg_deps() {
+  GCG_DEPS_ARGS=()
+  [ "$OS" = Darwin ] || return 0
+  GCG_DEPS_ARGS=(-DOpenMP_ROOT="$GCG_DEPS_PREFIX" -DJANSSON_DIR="$GCG_DEPS_PREFIX")
+  [ -f "$GCG_DEPS_STAMP" ] && return 0
+  rm -rf "$GCG_DEPS_PREFIX"
+
+  # The OpenMP sources expect LLVM's CMake modules in ../cmake.
+  local c src="$WORKSPACE/src/openmp-$OPENMP_VERSION"
+  rm -rf "$src"
+  for c in openmp cmake; do
+    download "https://github.com/llvm/llvm-project/releases/download/llvmorg-$OPENMP_VERSION/$c-$OPENMP_VERSION.src.tar.xz" \
+      "llvm-$c-$OPENMP_VERSION.tar.xz"
+    mkdir -p "$src/$c"
+    tar -xJf "$DOWNLOADS/llvm-$c-$OPENMP_VERSION.tar.xz" -C "$src/$c" --strip-components=1
+  done
+  cmake_build "$src/openmp" "$BUILD_ROOT/build-openmp" "$GCG_DEPS_PREFIX" \
+    -DLIBOMP_INSTALL_ALIASES=OFF -DOPENMP_ENABLE_OMPT_TOOLS=OFF
+
+  fetch_github akheron/jansson v$JANSSON_VERSION jansson-$JANSSON_VERSION
+  cmake_build "$WORKSPACE/src/jansson-$JANSSON_VERSION" "$BUILD_ROOT/build-jansson" "$GCG_DEPS_PREFIX" \
+    -DJANSSON_BUILD_SHARED_LIBS=ON -DJANSSON_EXAMPLES=OFF -DJANSSON_BUILD_DOCS=OFF \
+    -DJANSSON_WITHOUT_TESTS=ON
+  touch "$GCG_DEPS_STAMP"
+}
+
 build_gcg() {  # build_gcg PREFIX TAG [extra cmake args]
   [ "$BUILD_GCG" = 1 ] || return 0
+  build_gcg_deps
   # miplib2010-scripts (not needed) has dangling symlinks: tar cannot set their
   # times on macOS Docker file shares (self-hosted ARM64 agent).
   local prefix="$1" tag="$2"; shift 2
   fetch_github scipopt/gcg v$GCG_VERSION gcg-$GCG_VERSION --exclude="*/miplib2010-scripts"
   cmake_build "$WORKSPACE/src/gcg-$GCG_VERSION" "$BUILD_ROOT/build-gcg-$GCG_VERSION-$tag" "$prefix" \
     -DSHARED=$SHARED -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DGMP=OFF -DSYM=none \
-    -DSCIP_DIR="$prefix/lib/cmake/scip" -DLTO=$GCG_LTO "$@"
+    -DSCIP_DIR="$prefix/lib/cmake/scip" -DLTO=$GCG_LTO \
+    ${GCG_DEPS_ARGS[@]+"${GCG_DEPS_ARGS[@]}"} "$@"
 }
 
 # ----------------------------
@@ -285,11 +320,11 @@ macho_rpath_deps() {
 }
 
 # Copy the non-system libraries the installation depends on into PREFIX/lib,
-# looking up @rpath dependencies in the directories of the copied libraries and
-# of the gfortran runtime.
+# looking up @rpath dependencies in the directories of the copied libraries, of
+# the gfortran runtime and of GCG's dependencies.
 bundle_macos_deps() {
   local prefix="$1" f dep base dir copied=1
-  local search=("$(dirname "$("$FC" -print-file-name=libgfortran.dylib)")")
+  local search=("$(dirname "$("$FC" -print-file-name=libgfortran.dylib)")" "$GCG_DEPS_PREFIX/lib")
   while [ $copied = 1 ]; do
     copied=0
     # Executables too: with static SCIP and GCG libraries, gcg itself links OpenMP.
@@ -431,6 +466,8 @@ setup_platform
 BUILD_ROOT="$WORKSPACE/$PLATFORM"
 DEPS_PREFIX="$BUILD_ROOT/ipopt_install"
 DEPS_STAMP="$DEPS_PREFIX/.done-$IPOPT_VERSION-$MUMPS_TP_VERSION-$METIS_TP_VERSION-$LAPACK_VERSION"
+GCG_DEPS_PREFIX="$BUILD_ROOT/gcgdeps_install"  # macOS only
+GCG_DEPS_STAMP="$GCG_DEPS_PREFIX/.done-$OPENMP_VERSION-$JANSSON_VERSION"
 mkdir -p "$WORKSPACE"
 build_ipopt_chain
 for v in "${VARIANTS[@]}"; do

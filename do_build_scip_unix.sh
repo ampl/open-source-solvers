@@ -392,19 +392,28 @@ smoke_test() {
   fi
 }
 
-# relative_cmake_paths PREFIX: the installed CMake target files of static libraries
-# name dependencies (libipopt) by absolute path; make paths below PREFIX relative
-# to the unpacked package. Paths elsewhere (CPLEX) are left as they are.
-relative_cmake_paths() {
+# relative_paths PREFIX: the installed CMake and pkg-config files name the
+# installation, and static libraries' dependencies (libipopt), by absolute path;
+# make paths below PREFIX relative to the unpacked package. Paths elsewhere (CPLEX)
+# are left as they are.
+relative_paths() {
   local f
+  # -i.orig: BSD and GNU sed
   for f in "$1"/lib/cmake/*/*-targets*.cmake; do
-    sed -i.orig "s|$1/|\${_IMPORT_PREFIX}/|g" "$f" && rm -f "$f.orig"  # BSD and GNU sed
+    sed -i.orig "s|$1/|\${_IMPORT_PREFIX}/|g" "$f" && rm -f "$f.orig"
+  done
+  for f in "$1"/lib/cmake/*/*-config.cmake; do
+    sed -i.orig "s|$1/|\${CMAKE_CURRENT_LIST_DIR}/../../../|g" "$f" && rm -f "$f.orig"
+  done
+  # The comments in the pkg-config files list the build machine's compiler folders.
+  for f in "$1"/lib/pkgconfig/*.pc; do
+    sed -i.orig -e '/^#/d' -e "s|$1|\${pcfiledir}/../..|g" "$f" && rm -f "$f.orig"
   done
 }
 
 package() {  # package PREFIX ZIPNAME
   local prefix="$1" zip="$2" top; top="$(basename "$prefix")"
-  relative_cmake_paths "$prefix"
+  relative_paths "$prefix"
   rm -f "$WORKSPACE/$zip"
   (cd "$(dirname "$prefix")" && cmake -E tar cf "$WORKSPACE/$zip" --format=zip \
      "$top/lib" "$top/include" "$top/bin")

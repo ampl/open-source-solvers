@@ -229,13 +229,17 @@ smoke_test() {
   fi
 }
 
-# relative_cmake_paths PREFIX: the installed CMake target files of static libraries
-# name dependencies (ipopt.lib) by absolute path; make paths below PREFIX relative
-# to the unpacked package. Paths elsewhere (CPLEX) are left as they are.
+# relative_cmake_paths PREFIX: the installed CMake files name other packages (SCIP,
+# for GCG) and static libraries' dependencies (ipopt.lib) by absolute path; make
+# paths below PREFIX relative to the unpacked package. Paths elsewhere (CPLEX) are
+# left as they are.
 relative_cmake_paths() {
   local prefix f; prefix="$(cygpath -m "$1")"
   for f in "$1"/lib/cmake/*/*-targets*.cmake; do
     sed -i "s|$prefix/|\${_IMPORT_PREFIX}/|g" "$f"
+  done
+  for f in "$1"/lib/cmake/*/*-config.cmake; do
+    sed -i "s|$prefix/|\${CMAKE_CURRENT_LIST_DIR}/../../../|g" "$f"
   done
 }
 

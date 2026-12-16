@@ -15,15 +15,15 @@ mkdir "$WORK/arm64" "$WORK/x86_64" "$WORK/universal"
 unzip -q "$1" -d "$WORK/arm64"
 unzip -q "$2" -d "$WORK/x86_64"
 
-# The pkg-config files name the build folder and, in comments, the compiler's:
-# make them relative to the package, which also makes them architecture independent.
-for f in "$WORK"/*/*/lib/pkgconfig/*.pc; do
-  sed -e '/^#/d' -e 's|^prefix=.*|prefix=${pcfiledir}/../..|' "$f" > "$f.new"
-  mv "$f.new" "$f"
-done
-
 is_binary() {  # Mach-O file or static library
   [ ! -L "$1" ] && lipo -info "$1" >/dev/null 2>&1
+}
+
+# same_text FILE1 FILE2: equal, up to the CMake version that generated the CMake
+# files (the two runners may have different ones).
+same_text() {
+  local filter='s/^cmake_policy(VERSION .*/cmake_policy/'
+  diff <(sed "$filter" "$1") <(sed "$filter" "$2")
 }
 
 merge() {  # merge PATH: relative to the two unpacked packages
@@ -48,7 +48,7 @@ merge() {  # merge PATH: relative to the two unpacked packages
     case "$1" in *.a) ;; *) codesign --force -s - "$out" ;; esac
     echo "$1: $(lipo -archs "$out")"
   else
-    diff "$arm" "$intel" || { echo "$1 differs between the architectures" >&2; exit 1; }
+    same_text "$arm" "$intel" || { echo "$1 differs between the architectures" >&2; exit 1; }
     cp -p "$arm" "$out"
   fi
 }

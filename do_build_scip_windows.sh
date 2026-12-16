@@ -108,12 +108,18 @@ download() {
   return 1
 }
 
+
+extract_zip() {
+  mkdir -p "$2"
+  (cd "$2" && "$CMAKE" -E tar xf "$1")
+}
+
 # fetch_source NAME VERSION: extract github.com/scipopt/NAME tag vVERSION
 # into $WORKSPACE/NAME-VERSION (once).
 fetch_source() {
   local name="$1" ver="$2"
   download "https://github.com/scipopt/$name/archive/refs/tags/v$ver.zip" "$name-$ver.zip"
-  [ -d "$WORKSPACE/$name-$ver" ] || unzip -q "$DOWNLOADS/$name-$ver.zip" -d "$WORKSPACE"
+  [ -d "$WORKSPACE/$name-$ver" ] || extract_zip "$DOWNLOADS/$name-$ver.zip" "$WORKSPACE"
 }
 
 # ----------------------------
@@ -124,7 +130,7 @@ install_ipopt() {
   local prefix="$1" pkg="Ipopt-$IPOPT_VERSION-win64-msvs2022-md"
   download "https://github.com/coin-or/Ipopt/releases/download/releases%2F$IPOPT_VERSION/$pkg.zip" "$pkg.zip"
   rm -rf "$WORKSPACE/$pkg"
-  unzip -q "$DOWNLOADS/$pkg.zip" -d "$WORKSPACE"
+  extract_zip "$DOWNLOADS/$pkg.zip" "$WORKSPACE"
   mkdir -p "$prefix"
   cp -r "$WORKSPACE/$pkg"/. "$prefix"/
   # SCIP's FindIPOPT looks for ipopt.lib.
@@ -144,9 +150,11 @@ build_scip() {
   local lps="$1" prefix="$2" bld="$3"; shift 3
   fetch_source scip $SCIP_VERSION
   # TPI=tny enables the concurrent solve used for tech:threads.
+  # AMPL=off: SCIP's own .nl reader carries an older copy of MP, whose symbols clash
+  # with those of the AMPL drivers linking libscip (ampl/solvers-private#118).
   cmake_configure "$WORKSPACE/scip-$SCIP_VERSION" "$bld" "$prefix" \
     -DSHARED=$SHARED -DMT=$MT -DLPS=$lps -DSYM=snauty -DTPI=tny \
-    -DPAPILO=false -DZIMPL=false -DZLIB=false -DREADLINE=false -DGMP=false \
+    -DPAPILO=false -DZIMPL=false -DAMPL=false -DZLIB=false -DREADLINE=false -DGMP=false \
     -DIPOPT=true -DIPOPT_DIR="$prefix" "$@"
   if [ "$RUN_TESTS" = 1 ]; then
     (cd "$bld" && "$(dirname "$CMAKE")/ctest" -C $BUILD_MODE --output-on-failure)
@@ -206,7 +214,7 @@ smoke_test() {
   local prefix="$1" lp="$2" extra="${3:-}" inst="$WORKSPACE/scip-$SCIP_VERSION/check/instances" f out
   [ -n "$extra" ] && extra="$(cygpath -u "$extra")"  # PATH needs POSIX form
   inst="$(cygpath -m "$inst")"  # inside -c, MSYS does not translate paths for scip.exe
-  for f in MIP/flugpl.mps MINLP/ex1224.nl; do
+  for f in MIP/flugpl.mps MINLP/gastrans.osil; do
     out="$(PATH="$prefix/bin:$extra:$PATH" "$prefix/bin/scip.exe" -c "read $inst/$f opt quit")"
     echo "$out" | grep -E "^SCIP version|^SCIP Status|^Primal Bound"
     echo "$out" | grep -q "LP solver: $lp" || { echo "Smoke test: LP solver $lp not used" >&2; exit 1; }

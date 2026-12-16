@@ -209,10 +209,12 @@ build_scip() {  # build_scip LPS PREFIX [extra cmake args]
   [ "$SHARED" = on ] || pc=(-DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=ON
                             -UIPOPT_LIBRARIES -UIPOPT_INCLUDE_DIRS "-U_PC_IPOPT*")
   # TPI=tny enables the concurrent solve used for tech:threads.
+  # AMPL=off: SCIP's own .nl reader carries an older copy of MP, whose symbols clash
+  # with those of the AMPL drivers linking libscip (ampl/solvers-private#118).
   cmake_build "$WORKSPACE/src/scip-$SCIP_VERSION" \
     "$BUILD_ROOT/build-scip-$SCIP_VERSION-$lps" "$prefix" "${pc[@]}" \
     -DSHARED=$SHARED -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DLPS=$lps -DSYM=snauty -DTPI=tny \
-    -DPAPILO=OFF -DZIMPL=OFF -DZLIB=OFF -DREADLINE=OFF -DGMP=OFF \
+    -DPAPILO=OFF -DZIMPL=OFF -DAMPL=OFF -DZLIB=OFF -DREADLINE=OFF -DGMP=OFF \
     -DIPOPT=ON -DIPOPT_DIR="$prefix" "$@"
 }
 
@@ -339,7 +341,7 @@ relocate() {
 # relocated scip binary and check the LP solver in the banner.
 smoke_test() {
   local prefix="$1" lp="$2" extra="${3:-}" inst="$WORKSPACE/src/scip-$SCIP_VERSION/check/instances" f out
-  for f in MIP/flugpl.mps MINLP/ex1224.nl; do
+  for f in MIP/flugpl.mps MINLP/gastrans.osil; do
     out="$(env "$LIBPATH_VAR=$extra" "$prefix/bin/scip" -c "read $inst/$f opt quit")"
     echo "$out" | grep -E "^SCIP version|^SCIP Status|^Primal Bound"
     echo "$out" | grep -q "LP solver: $lp" || { echo "Smoke test: LP solver $lp not used" >&2; exit 1; }

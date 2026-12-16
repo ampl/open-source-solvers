@@ -105,7 +105,8 @@ jobs:
           dest="$RUNNER_TEMP/cplex"
           mkdir -p "$dest/include" "$dest/lib/$libdir"
           cp -R "$src/include/ilcplex" "$dest/include/"
-          unzip -q "$src/lib/$libdir/$libdir.zip" "${files[@]}" -d "$dest/lib/$libdir"
+          zip="$PWD/$src/lib/$libdir/$libdir.zip"
+          (cd "$dest/lib/$libdir" && cmake -E tar xf "$zip" -- "${files[@]}")
           rm -rf solver-libraries
           ls -l "$dest/lib/$libdir"
 
@@ -132,7 +133,7 @@ jobs:
         run: |
           set -e
           for z in workspace/*.zip; do
-            list="$(unzip -Z1 "$z")"
+            list="$(cmake -E tar tf "$z")"
             if grep -iE '(^|/)(ilcplex/|(lib)?cplex[0-9]*\.)' <<< "$list"; then
               echo "::error::$z contains CPLEX files"
               exit 1

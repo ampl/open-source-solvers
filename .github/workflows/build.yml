@@ -1,0 +1,159 @@
+# SCIP, GCG, SoPlex and Ipopt libraries, in two LP solver variants:
+# spx (SoPlex) and cpx (CPLEX).
+# Ported from azure-pipelines.yml.
+#
+# The cpx variant needs CPLEX, which is proprietary: it must not be committed
+# here nor end up in the artifacts (this repository is public). It is read from
+# the private repository ampl/solver-libraries with the secret
+# SOLVER_LIBRARIES_TOKEN, a token with read-only access to the contents of that
+# repository only.
+name: Build SCIP
+
+on:
+  push:
+    branches: [scip]
+  pull_request:
+    branches: [scip]
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Platform to build
+        type: choice
+        default: all
+        options: [all, win64, linux64, linuxarm64, osx64, osxarm64]
+      variant:
+        description: LP solver variant to build (there is no cpx for osx64)
+        type: choice
+        default: all
+        options: [all, spx, cpx]
+
+permissions:
+  contents: read
+
+env:
+  # Names the artifacts only: the versions built are set in the build scripts
+  SCIP_TAG: v10.1.0
+  CPLEX_VERSION: 2220
+
+jobs:
+  build:
+    name: ${{ matrix.platform }} ${{ matrix.variant }}
+    # macOS 15: the bundled Homebrew libraries (gfortran, OpenMP) are built for
+    # the macOS version of the runner
+    runs-on: ${{ fromJSON('{
+      "win64":"windows-2022",
+      "linux64":"ubuntu-latest",
+      "linuxarm64":"ubuntu-24.04-arm",
+      "osx64":"macos-15-intel",
+      "osxarm64":"macos-15"}')[matrix.platform] }}
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        # inputs are empty on push/pull_request: build everything
+        platform: ${{ fromJSON((inputs.platform || 'all') == 'all'
+          && '["win64","linux64","linuxarm64","osx64","osxarm64"]'
+          || format('["{0}"]', inputs.platform)) }}
+        # pull requests from forks have no access to the secret: spx only
+        variant: ${{ fromJSON(github.event.pull_request.head.repo.fork && '["spx"]'
+          || (inputs.variant || 'all') == 'all' && '["spx","cpx"]'
+          || format('["{0}"]', inputs.variant)) }}
+        exclude:
+          # CPLEX 22.2 for macOS is arm64 only
+          - platform: osx64
+            variant: cpx
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check access to CPLEX
+        if: ${{ matrix.variant == 'cpx' }}
+        env:
+          TOKEN: ${{ secrets.SOLVER_LIBRARIES_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::error::Secret SOLVER_LIBRARIES_TOKEN is not set: it is needed to read CPLEX from ampl/solver-libraries"
+            exit 1
+          fi
+      - name: Get CPLEX
+        if: ${{ matrix.variant == 'cpx' }}
+        uses: actions/checkout@v4
+        with:
+          repository: ampl/solver-libraries
+          # one branch per system: win64, linux64 (also arm64), osx64 (arm64 only)
+          ref: ${{ matrix.platform == 'linuxarm64' && 'linux64' || matrix.platform == 'osxarm64' && 'osx64' || matrix.platform }}
+          token: ${{ secrets.SOLVER_LIBRARIES_TOKEN }}
+          persist-credentials: false
+          path: solver-libraries
+          sparse-checkout: |
+            cplex/${{ env.CPLEX_VERSION }}/include/ilcplex
+            cplex/${{ env.CPLEX_VERSION }}/lib
+      - name: Extract CPLEX
+        if: ${{ matrix.variant == 'cpx' }}
+        run: |
+          set -e
+          # Only the headers and the shared library (on Windows also its import
+          # library): no CPLEX code is linked into the libraries built here
+          case "${{ matrix.platform }}" in
+            win64)    libdir=win64; files=(cplex$CPLEX_VERSION.lib cplex$CPLEX_VERSION.dll) ;;
+            osxarm64) libdir=osx64; files=(libcplex$CPLEX_VERSION.dylib) ;;
+            *)        libdir=${{ matrix.platform }}; files=(libcplex$CPLEX_VERSION.so) ;;
+          esac
+          src=solver-libraries/cplex/$CPLEX_VERSION
+          dest="$RUNNER_TEMP/cplex"
+          mkdir -p "$dest/include" "$dest/lib/$libdir"
+          cp -R "$src/include/ilcplex" "$dest/include/"
+          unzip -q "$src/lib/$libdir/$libdir.zip" "${files[@]}" -d "$dest/lib/$libdir"
+          rm -rf solver-libraries
+          ls -l "$dest/lib/$libdir"
+
+      # Optional dependencies of GCG: parallel pricing and JSON decompositions
+      - name: Install OpenMP and Jansson
+        if: ${{ startsWith(matrix.platform, 'osx') }}
+        run: |
+          set -e
+          brew install libomp jansson
+          # libomp is keg-only: CMake does not find it by itself
+          echo "OpenMP_ROOT=$(brew --prefix libomp)" >> "$GITHUB_ENV"
+
+      - name: Compile and package
+        run: |
+          set -e
+          if [ "${{ matrix.variant }}" = cpx ]; then export CPLEX_DIR="$RUNNER_TEMP/cplex"; fi
+          case "${{ matrix.platform }}" in
+            win64)      ./do_build_scip_windows.sh ${{ matrix.variant }} ;;
+            linux64)    ./build_scip_linux.sh x64 ${{ matrix.variant }} ;;
+            linuxarm64) ./build_scip_linux.sh arm64 ${{ matrix.variant }} ;;
+            *)          ./do_build_scip_unix.sh ${{ matrix.variant }} ;;
+          esac
+      - name: Check that no CPLEX file is packaged
+        run: |
+          set -e
+          for z in workspace/*.zip; do
+            list="$(unzip -Z1 "$z")"
+            if grep -iE '(^|/)(ilcplex/|(lib)?cplex[0-9]*\.)' <<< "$list"; then
+              echo "::error::$z contains CPLEX files"
+              exit 1
+            fi
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scip-${{ env.SCIP_TAG }}-${{ matrix.platform }}-${{ matrix.variant }}
+          path: workspace/*.zip
+          if-no-files-found: error
+
+  # One download for the whole run: a folder per build
+  package:
+    name: Single download
+    needs: [build]
+    if: ${{ !cancelled() }} # also gather what was built if a build failed
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/upload-artifact/merge@v4
+        with:
+          name: scip-${{ env.SCIP_TAG }}
+          pattern: scip-${{ env.SCIP_TAG }}-*
+          separate-directories: true
+          delete-merged: true

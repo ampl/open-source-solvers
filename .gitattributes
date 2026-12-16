@@ -1,0 +1,2 @@
+# Shell scripts also run in Linux containers from Windows checkouts.
+*.sh text eol=lf
